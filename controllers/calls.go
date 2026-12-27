@@ -84,9 +84,7 @@ func (c *CallController) Invite(w http.ResponseWriter, r *http.Request) {
 		callType = "default"
 	}
 	callID := bson.NewObjectID().Hex()
-	ring := true
 	_, err = c.stream.Video().GetOrCreateCall(ctx, callType, callID, &getstream.GetOrCreateCallRequest{
-		Ring:  &ring,
 		Video: &input.Video,
 		Data: &getstream.CallRequest{
 			CreatedByID: &caller,

@@ -14,6 +14,8 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 func main() {
@@ -26,6 +28,19 @@ func main() {
 	}
 	msgcollection := client.Database("test").Collection("Message")
 	userCollection := client.Database("test").Collection("Users")
+	var googleOAuthConfig = &oauth2.Config{
+		ClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
+		ClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
+		RedirectURL:  os.Getenv("GOOGLE_REDIRECT_URL"),
+
+		Scopes: []string{
+			"openid",
+			"email",
+			"profile",
+		},
+
+		Endpoint: google.Endpoint,
+	}
 	var streamClient *getstream.Stream
 	if key, secret := os.Getenv("STREAM_API_KEY"), os.Getenv("STREAM_API_SECRET"); key != "" && secret != "" {
 		var err error
@@ -50,6 +65,13 @@ func main() {
 	w := workers.NewDBWorker(rdb, msgcollection)
 	go w.Start()
 	mux := http.NewServeMux()
+	oauthController := controllers.NewOauthController(googleOAuthConfig)
+	mux.HandleFunc("/auth/google", func(w http.ResponseWriter, r *http.Request) {
+		oauthController.GoogleLogin(w, r)
+	})
+	mux.HandleFunc("/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
+		oauthController.GoogleCallback(w, r)
+	})
 	mux.HandleFunc("/calls/invite", middleware.VerifyToken(callController.Invite))
 	mux.HandleFunc("/calls/session", middleware.VerifyToken(callController.Session))
 	mux.HandleFunc("/ws", middleware.VerifyToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
