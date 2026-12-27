@@ -20,6 +20,9 @@ type Hub struct {
 	RDB        *redis.Client
 }
 
+// ChatStream contains JSON messages awaiting database persistence.
+const ChatStream = "chat_msgs:stream"
+
 func NewHub(rdb *redis.Client) *Hub {
 	// rdb := redis.NewClient(&redis.Options{
 	// 	Addr:     "localhost:6379",
@@ -62,15 +65,34 @@ func (h *Hub) APICall(c string, m Message) {
 }
 
 func (h *Hub) SaveToDB(m Message) {
-	ctx := context.Background()
+	if h.RDB == nil {
+		log.Println("Cannot queue message: Redis client is unavailable")
+		return
+	}
+	if m.ID.IsZero() {
+		m.ID = bson.NewObjectID()
+	}
 	msgBytes, err := json.Marshal(m)
 	if err != nil {
 		log.Println("Redis Marshal Error:", err)
 		return
 	}
-	err = h.RDB.LPush(ctx, "chat_msgs", msgBytes).Err()
-	if err != nil {
-		log.Println("Failed to push to Redis:", err)
+	backoff := time.Second
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = h.RDB.XAdd(ctx, &redis.XAddArgs{
+			Stream: ChatStream,
+			Values: map[string]interface{}{"message": string(msgBytes)},
+		}).Err()
+		cancel()
+		if err == nil {
+			return
+		}
+		log.Println("Failed to push to Redis; retrying queued message:", err)
+		time.Sleep(backoff)
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
 	}
 }
 func (h *Hub) StartHub() {

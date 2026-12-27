@@ -14,7 +14,7 @@ Go HTTP mux -> CORS middleware -> JWT middleware (protected routes)
    |                                  |
    +--> user / conversation handlers  +--> WebSocket upgrader -> Hub <--> Clients
                  |                                      |
-                 v                                      +--> Redis list `chat_msgs`
+                 v                                      +--> Redis stream `chat_msgs:stream`
              MongoDB                                               |
                                                                     v
                                                            DB worker -> MongoDB
@@ -49,6 +49,14 @@ The code reads these environment variables:
 | `AccessTokenSecret` | Signing and validation secret for access JWTs. |
 | `refreshTokenSecret` | Signing and validation secret for refresh JWTs. |
 | `GEMINI_API_KEY` | API key passed to the Google GenAI client for `GoIntellisense` requests. |
+| `STREAM_API_KEY` | Stream application API key for calling. |
+| `STREAM_API_SECRET` | Stream application secret used by the Go server. |
+
+### Stream calls
+
+The Go backend exposes `POST /calls/invite` for a signed-in user. Send a JSON body with `username` and `video`, for example `{"username":"alex","video":true}`. The response contains the Stream call `id` and `type`. The route creates a ringing call through the Stream Go SDK. It returns an unavailable response when Stream is not configured.
+
+The React integration and Stream client token endpoint are still needed before users can join calls.
 
 `main.go` calls `godotenv.Load()` without checking its returned error. Environment values may also be supplied by the process environment. The JWT secret byte slices are initialized at package load in `auth/token.go`, before `main()` calls `godotenv.Load()`; therefore, values supplied only by that `.env` load are not read into those already initialized variables.
 
@@ -96,11 +104,13 @@ The hub's client map is keyed by user ID, so the code stores one active client e
 
 ### Message persistence
 
-- `Hub.SaveToDB` JSON-encodes a message and pushes it to the Redis list `chat_msgs`.
-- `DBWorker.Start` claims items by moving them from `chat_msgs` to `chat_msgs:processing` using `LMOVE`.
-- The worker collects up to 100 messages or flushes its in-memory buffer on its four-second ticker. A batch is inserted into the MongoDB `Message` collection.
-- After a successful insert, the worker removes each corresponding serialized message from `chat_msgs:processing`.
-- At worker startup, it moves items left in `chat_msgs:processing` back to `chat_msgs` for retry. Invalid JSON is moved to `chat_msgs:dead_letter`.
+- `Hub.SaveToDB` JSON-encodes a message and adds it to `chat_msgs:stream` with `XADD`. Failed submissions retry with backoff while the process is running.
+- Workers read up to 100 entries at a time through the `db-workers` consumer group. Each worker has a unique consumer name.
+- Workers upsert messages into the MongoDB `Message` collection using the message ID. Entries are acknowledged and deleted from the stream only after a successful write.
+- Pending entries idle for at least one minute are reclaimed with `XAUTOCLAIM`. MongoDB failures leave entries pending for retry. Invalid messages go to `chat_msgs:dead_letter:stream`.
+- Workers also move entries from the old `chat_msgs` and `chat_msgs:processing` lists into the stream. Stop the old list workers before deploying the new workers to avoid competing for those entries.
+
+Redis 6.2 or newer is required for `XAUTOCLAIM`. The stream is dedicated to the database consumer group because acknowledged entries are deleted. The dead-letter stream is retained for inspection and needs its own retention policy.
 
 MongoDB history and conversation endpoints read persisted documents. The supplied frontend merges fetched history with its local per-contact message cache, which its comments describe as retaining live messages that have not yet appeared in database history.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -11,13 +12,12 @@ import (
 func ConnectRedis() *redis.Client {
 	var rdb *redis.Client
 	if os.Getenv("Environment") == "Production" {
-		opt, _ := redis.ParseURL(os.Getenv("Redis_url"))
-		rdb = redis.NewClient(opt)
-		err := rdb.Ping(context.Background()).Err()
+		opt, err := redis.ParseURL(os.Getenv("Redis_url"))
 		if err != nil {
-			log.Println("redis Connection Failed", err)
+			log.Println("Invalid Redis_url:", err)
 			return nil
 		}
+		rdb = redis.NewClient(opt)
 	} else {
 		rdb = redis.NewClient(&redis.Options{
 			Addr:     os.Getenv("Redis_Client"),
@@ -26,9 +26,14 @@ func ConnectRedis() *redis.Client {
 			DB:       0,
 		})
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		// go-redis reconnects on subsequent commands. Keep the client so the app
+		// can serve traffic and queued writes can recover when Redis returns.
+		log.Println("Redis is unavailable at startup; the client will retry:", err)
+		return rdb
+	}
 	log.Println("Redis connected successfully")
-	rdb.Set(context.Background(), "foo", "bar", 0)
-	val := rdb.Get(context.Background(), "foo").Val()
-	print(val)
 	return rdb
 }

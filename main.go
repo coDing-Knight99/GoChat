@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/GetStream/getstream-go/v8"
 	"github.com/coDing-Knight99/GoChat/controllers"
 	"github.com/coDing-Knight99/GoChat/db"
 	"github.com/coDing-Knight99/GoChat/middleware"
@@ -25,13 +26,32 @@ func main() {
 	}
 	msgcollection := client.Database("test").Collection("Message")
 	userCollection := client.Database("test").Collection("Users")
+	var streamClient *getstream.Stream
+	if key, secret := os.Getenv("STREAM_API_KEY"), os.Getenv("STREAM_API_SECRET"); key != "" && secret != "" {
+		var err error
+		streamClient, err = getstream.NewClient(key, secret)
+		if err != nil {
+			log.Println("Stream initialization failed:", err)
+			streamClient = nil
+		} else {
+			// Initialize the video client before serving concurrent requests.
+			streamClient.Video()
+		}
+	}
+	callController := controllers.NewCallController(streamClient, userCollection)
 	var rdb *redis.Client
 	rdb = db.ConnectRedis()
+	if rdb == nil {
+		log.Println("Redis configuration is invalid")
+		return
+	}
 	h := models.NewHub(rdb)
 	go h.StartHub()
 	w := workers.NewDBWorker(rdb, msgcollection)
 	go w.Start()
 	mux := http.NewServeMux()
+	mux.HandleFunc("/calls/invite", middleware.VerifyToken(callController.Invite))
+	mux.HandleFunc("/calls/session", middleware.VerifyToken(callController.Session))
 	mux.HandleFunc("/ws", middleware.VerifyToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Println("websocket request")
 		controllers.HandleWebSocket(h, w, r)
@@ -61,9 +81,9 @@ func main() {
 		controllers.SearchUser(userCollection, w, r)
 	})))
 	mux.HandleFunc("/LoginStatus", controllers.CheckLogin)
-	mux.HandleFunc("/Logout", middleware.VerifyToken(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+	mux.HandleFunc("/Logout", middleware.VerifyToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Println("Logout User")
-		controllers.LogoutUser(w,r)
+		controllers.LogoutUser(w, r)
 	})))
 	err := http.ListenAndServe(os.Getenv("PORT"), middleware.EnableCORS(mux))
 	if err != nil {
