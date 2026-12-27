@@ -73,6 +73,7 @@ func main() {
 		oauthController.GoogleCallback(w, r)
 	})
 	mux.HandleFunc("/calls/invite", middleware.VerifyToken(callController.Invite))
+	mux.HandleFunc("/calls/participants", middleware.VerifyToken(callController.AddParticipants))
 	mux.HandleFunc("/calls/session", middleware.VerifyToken(callController.Session))
 	mux.HandleFunc("/ws", middleware.VerifyToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Println("websocket request")
